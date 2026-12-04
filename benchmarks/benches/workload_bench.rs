@@ -9,7 +9,7 @@ use delta_kernel_benchmarks::runners::{
     SnapshotConstructionRunner, WorkloadRunner, benchmark_name, configured_benchmark_name,
     create_read_runner,
 };
-use delta_kernel_benchmarks::utils::load_all_workloads;
+use delta_kernel_benchmarks::utils::{load_all_workloads, write_generated_workloads};
 use delta_kernel_workloads::models::{ReadOperation, Spec};
 use test_utils::CountingReporter;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -24,6 +24,7 @@ const REGISTRY_PATH: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/bench-registry
 // and execution logic. After each Criterion timing pass, runs one IO-profiling iteration and
 // prints per-call storage and log-replay counts.
 fn workload_benchmarks(c: &mut Criterion) {
+    write_generated_workloads().expect("Failed to generate workloads");
     let workloads = match load_all_workloads() {
         Ok(workloads) if !workloads.is_empty() => workloads,
         Ok(_) => panic!("No workloads found"),

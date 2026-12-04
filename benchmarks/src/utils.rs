@@ -1,23 +1,32 @@
-//! Utility functions for loading workload specifications
+//! Utility functions for generating and loading benchmark workloads
 
 use std::path::{Path, PathBuf};
 
 use delta_kernel_workloads::models::{Spec, TableInfo, Workload};
 
+use crate::commit_tail;
+
 // Environment variable used to filter benchmarks by tag (e.g. `BENCH_TAGS=base,feature_x`).
 pub const BENCH_TAGS_ENV_VAR: &str = "BENCH_TAGS";
+// Environment variable that names a curated (e.g. remote) directory of tables, used in place of
+// `OUTPUT_FOLDER/benchmarks`.
+const WORKLOAD_DIR_ENV_VAR: &str = "KERNEL_BENCH_WORKLOAD_DIR";
 
 const OUTPUT_FOLDER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/workloads");
 const TABLE_INFO_FILE_NAME: &str = "tableInfo.json";
 const SPECS_DIR_NAME: &str = "specs";
 const BENCHMARKS_DIR_NAME: &str = "benchmarks";
 const DELTA_DIR_NAME: &str = "delta";
+// Directory in `OUTPUT_FOLDER` where generated tables are written before they move into
+// `OUTPUT_FOLDER/benchmarks`. The loader does not scan it.
+const STAGING_DIR_NAME: &str = ".generating";
 
 /// Loads all workload specifications from `OUTPUT_FOLDER`, optionally filtered by `BENCH_TAGS`.
 ///
 /// If `KERNEL_BENCH_WORKLOAD_DIR` is set, loads from that directory instead (for remote/S3 tables).
 ///
-/// Workloads are downloaded and extracted into `OUTPUT_FOLDER` at build time by `build.rs`.
+/// `build.rs` downloads the DAT workloads into `OUTPUT_FOLDER` at build time, and
+/// [`write_generated_workloads`] adds the generated ones.
 ///
 /// If the `BENCH_TAGS` environment variable is set (e.g. `BENCH_TAGS=base`),
 /// only workloads whose `table_info.json` has at least one matching tag are returned.
@@ -25,11 +34,9 @@ const DELTA_DIR_NAME: &str = "delta";
 pub fn load_all_workloads() -> Result<Vec<Workload>, Box<dyn std::error::Error>> {
     // When KERNEL_BENCH_WORKLOAD_DIR is set, tag filtering is skipped -- remote workload
     // directories are assumed to be curated, so all tables in the directory are benchmarked.
-    let (base_dir, required_tags) = if let Ok(dir) = std::env::var("KERNEL_BENCH_WORKLOAD_DIR") {
-        (PathBuf::from(dir), None)
-    } else {
-        let benchmarks_dir = PathBuf::from(OUTPUT_FOLDER).join(BENCHMARKS_DIR_NAME);
-        (benchmarks_dir, get_required_tags())
+    let (base_dir, required_tags) = match workload_dir_override() {
+        Some(dir) => (dir, None),
+        None => (local_benchmarks_dir(), get_required_tags()),
     };
 
     let table_directories = find_table_directories(&base_dir)?;
@@ -43,6 +50,21 @@ pub fn load_all_workloads() -> Result<Vec<Workload>, Box<dyn std::error::Error>>
     Ok(all_workloads)
 }
 
+/// Writes the generated benchmark tables into `OUTPUT_FOLDER/benchmarks`, skipping tables whose
+/// tag `BENCH_TAGS` excludes. Does nothing when `KERNEL_BENCH_WORKLOAD_DIR` is set.
+///
+/// Call this before [`load_all_workloads`] so that it discovers the generated tables.
+pub fn write_generated_workloads() -> Result<(), Box<dyn std::error::Error>> {
+    if workload_dir_override().is_some() {
+        return Ok(());
+    }
+    commit_tail::write_if_selected(
+        &local_benchmarks_dir(),
+        &PathBuf::from(OUTPUT_FOLDER).join(STAGING_DIR_NAME),
+        get_required_tags().as_deref(),
+    )
+}
+
 /// Reads the `BENCH_TAGS` environment variable and returns the set of tags
 /// Returns `None` if unset or empty (meaning we should run all workloads)
 fn get_required_tags() -> Option<Vec<String>> {
@@ -50,6 +72,16 @@ fn get_required_tags() -> Option<Vec<String>> {
         .ok()
         .filter(|s| !s.is_empty())
         .map(|s| s.split(',').map(|t| t.trim().to_string()).collect())
+}
+
+/// Returns the `KERNEL_BENCH_WORKLOAD_DIR` directory, if set.
+fn workload_dir_override() -> Option<PathBuf> {
+    std::env::var(WORKLOAD_DIR_ENV_VAR).ok().map(PathBuf::from)
+}
+
+/// Returns the directory of the downloaded and generated tables.
+fn local_benchmarks_dir() -> PathBuf {
+    PathBuf::from(OUTPUT_FOLDER).join(BENCHMARKS_DIR_NAME)
 }
 
 /// Returns all subdirectories of `base_dir`. In practice this is called with `base_dir` =

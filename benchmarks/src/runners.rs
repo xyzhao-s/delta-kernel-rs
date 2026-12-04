@@ -218,6 +218,7 @@ pub struct ReadMetadataRunner {
     thread_pool: Option<rayon::ThreadPool>, /* None for serial configuration, Some for parallel
                                              * configuration */
     predicate: Option<PredicateRef>,
+    stats: StatsOptions,
 }
 
 impl ReadMetadataRunner {
@@ -238,6 +239,7 @@ impl ReadMetadataRunner {
             .map(|sql| parse_predicate(sql, &snapshot.schema()))
             .transpose()?
             .map(Arc::new);
+        let stats = read_spec.stats_options()?;
 
         let thread_pool = match &config.parallel_scan {
             ParallelScan::Enabled { num_threads } => {
@@ -259,6 +261,7 @@ impl ReadMetadataRunner {
             config,
             thread_pool,
             predicate,
+            stats,
         })
     }
 
@@ -268,7 +271,7 @@ impl ReadMetadataRunner {
             .clone()
             .scan_builder()
             .with_predicate(self.predicate.clone())
-            .with_stats(StatsOptions::all_struct())
+            .with_stats(self.stats.clone())
             .build()?;
         let metadata_iter = scan.scan_metadata(self.engine.as_ref())?;
         for result in metadata_iter {
@@ -288,7 +291,7 @@ impl ReadMetadataRunner {
             .clone()
             .scan_builder()
             .with_predicate(self.predicate.clone())
-            .with_stats(StatsOptions::all_struct())
+            .with_stats(self.stats.clone())
             .build()?;
 
         let mut phase1 = scan.parallel_scan_metadata(self.engine.clone())?;
@@ -415,9 +418,12 @@ mod tests {
     use std::slice;
     use std::sync::LazyLock;
 
+    use delta_kernel::expressions::ColumnName;
     use delta_kernel_workloads::models::{ReadSpec, Spec, TableInfo, TimeTravel, Workload};
+    use rstest::rstest;
 
     use super::*;
+    use crate::commit_tail;
     use crate::registry::BenchRegistry;
     use crate::utils::load_all_workloads;
 
@@ -468,6 +474,7 @@ mod tests {
             time_travel: None,
             predicate: None,
             columns: None,
+            stats_columns: None,
             expected: None,
         }
     }
@@ -593,7 +600,8 @@ mod tests {
 
     /// Every registry key must name a real read workload. A key miss silently falls back to the
     /// serial default, so a stale/typo'd key would otherwise be invisible until the harness runs.
-    /// Skips when the downloaded workload archive is absent (e.g. offline unit runs).
+    /// Skips when the downloaded workload archive is absent (e.g. offline unit runs). Keys of
+    /// generated workloads pass even before a benchmark run has written their tables.
     #[test]
     fn checked_in_registry_keys_match_real_workloads() {
         let Ok(workloads) = load_all_workloads() else {
@@ -622,9 +630,11 @@ mod tests {
             .expect("registry configs must match workload types");
 
         for (table, case) in registry.keys() {
-            workload_by_key.get(&(table, case)).unwrap_or_else(|| {
-                panic!("registry key '{table}/{case}' matches no workload (stale or typo'd?)")
-            });
+            assert!(
+                workload_by_key.contains_key(&(table, case))
+                    || commit_tail::is_generated_workload(table, case),
+                "registry key '{table}/{case}' matches no workload (stale or typo'd?)"
+            );
         }
     }
 
@@ -639,6 +649,27 @@ mod tests {
             test_runtime(),
         )
         .expect("create_read_runner should succeed");
+        assert!(runner.execute().is_ok());
+    }
+
+    #[rstest]
+    fn read_metadata_runner_scans_with_the_spec_stats_columns(
+        #[values(serial_config(), parallel_config())] config: ReadConfig,
+    ) {
+        let mut spec = test_read_spec();
+        spec.stats_columns = Some(vec!["number".to_string()]);
+        let runner = ReadMetadataRunner::setup(
+            configured_benchmark_name(&test_table_info(), "test_case", &config.name),
+            &spec,
+            config,
+            &test_table_info(),
+            test_runtime(),
+        )
+        .expect("setup should succeed");
+        assert_eq!(
+            runner.stats,
+            StatsOptions::struct_columns(vec![ColumnName::new(["number"])])
+        );
         assert!(runner.execute().is_ok());
     }
 

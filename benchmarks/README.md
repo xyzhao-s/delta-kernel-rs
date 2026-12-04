@@ -96,6 +96,8 @@ Built-in tags (with current table assignments - for the most up-to-date table as
   - Tables: `200kAdds0CommitsSinceChkpt2Chkpts0CommitsSinceCrc`
 - **`metadata-only`** — tables with no actual data files, useful for isolating log metadata processing overhead
   - Tables: `1MAddsNoData0Chkpts`
+- **`commit-tail`** — a [generated](#generated-workloads) table with a long tail of JSON commits and no checkpoint, for measuring commit replay (add stats parsing, data skipping, deduplication) under a selective predicate
+  - Tables: `215kAdds750CommitsNoChkpt`
 
 
 You can also add custom tags to the `tags` field of any local `tableInfo.json` to group tables relevant to your work, then pass that tag via `BENCH_TAGS` without modifying any code:
@@ -235,6 +237,14 @@ benchmarks/workloads/
 
 Workloads are downloaded from the DAT GitHub release and extracted to `benchmarks/workloads/` automatically by `build.rs` when the crate is built. A `.done` marker file is written on success to skip re-downloading on subsequent builds. To force a fresh download, delete `benchmarks/workloads/.done`.
 
+### Generated workloads
+
+Some tables are too large to ship in the workload archive. The `workload_bench` binary generates them into `benchmarks/workloads/benchmarks/` with `write_generated_workloads()` before discovery. Generation is deterministic and rewrites the table on every run, unless `BENCH_TAGS` is set and excludes the table's tag or `KERNEL_BENCH_WORKLOAD_DIR` is set. Each table is written into `benchmarks/workloads/.generating/` first and then renamed into place, so an interrupted run never leaves a partial table for discovery.
+
+- `215kAdds750CommitsNoChkpt` (tag `commit-tail`, about 480 MB of JSON): 750 commits of 287 adds each with JSON stats on 26 columns. Its predicate on `event_time` keeps the newest 5% of adds. The `eventTimeWindowAllStats` spec requests stats for all indexed columns; `eventTimeWindowFilterStats` requests stats for only `event_time`. To run it on a PR, comment `/bench --tags commit-tail`.
+
+### Discovery
+
 Workloads are discovered automatically by path. `load_all_workloads()` scans every subdirectory of `benchmarks/workloads/benchmarks/`, loading `tableInfo.json` and every spec file under `specs/`. The subdirectory name becomes the registry table key, the human-readable `name` from `tableInfo.json` becomes the benchmark identifier's first segment, and the spec filename (without extension) becomes the `case_name`.
 
 ## Current benchmarking workloads
@@ -362,6 +372,16 @@ With a predicate for data skipping (SQL WHERE clause syntax):
 ```
 
 The `predicate` field accepts a SQL WHERE clause expression that is parsed into a kernel `Predicate` and passed to the scan builder. See [`workloads/src/predicate_parser.rs`](../workloads/src/predicate_parser.rs) for the full list of supported SQL features.
+
+By default the scan returns stats for every indexed column. To request stats for only some columns, list them in `statsColumns` (nested fields are separated by `.`):
+
+```json
+{
+  "type": "read",
+  "predicate": "event_time >= TIMESTAMP'2026-11-16 03:16:00'",
+  "statsColumns": ["event_time"]
+}
+```
 
 Snapshot construction specs:
 ```json

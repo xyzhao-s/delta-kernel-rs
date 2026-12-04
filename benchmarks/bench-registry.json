@@ -4,5 +4,17 @@
       { "name": "serial",    "parallelScan": "disabled" },
       { "name": "parallel2", "parallelScan": { "enabled": { "numThreads": 2 } } }
     ]
+  },
+  "215kAdds750CommitsNoChkpt": {
+    "eventTimeWindowAllStats": [
+      { "name": "serial",    "parallelScan": "disabled" },
+      { "name": "parallel4", "parallelScan": { "enabled": { "numThreads": 4 } } },
+      { "name": "parallel8", "parallelScan": { "enabled": { "numThreads": 8 } } }
+    ],
+    "eventTimeWindowFilterStats": [
+      { "name": "serial",    "parallelScan": "disabled" },
+      { "name": "parallel4", "parallelScan": { "enabled": { "numThreads": 4 } } },
+      { "name": "parallel8", "parallelScan": { "enabled": { "numThreads": 8 } } }
+    ]
   }
 }

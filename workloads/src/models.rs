@@ -4,6 +4,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use delta_kernel::actions::{Metadata, Protocol};
+use delta_kernel::expressions::ColumnName;
+use delta_kernel::scan::StatsOptions;
 use delta_kernel::schema::Schema;
 use serde::Deserialize;
 use url::Url;
@@ -203,6 +205,8 @@ pub struct ReadSpec {
     pub predicate: Option<String>,
     // Column projections to read
     pub columns: Option<Vec<String>>,
+    /// Columns whose stats the scan returns, e.g. `["event_time"]`. See [`Self::stats_options`].
+    pub stats_columns: Option<Vec<String>>,
     /// Expected outcome - either success with row count or error with code.
     #[serde(flatten)]
     pub expected: Option<ReadExpected>,
@@ -211,6 +215,22 @@ pub struct ReadSpec {
 impl ReadSpec {
     pub fn as_str(&self) -> &str {
         "read"
+    }
+
+    /// Returns the scan stats request for [`Self::stats_columns`]: struct stats for only the
+    /// listed columns, or for every indexed column when the field is absent. An empty list
+    /// requests no struct stats.
+    ///
+    /// Each column name uses `.` to separate nested field names.
+    pub fn stats_options(&self) -> Result<StatsOptions, Box<dyn std::error::Error>> {
+        let Some(columns) = &self.stats_columns else {
+            return Ok(StatsOptions::all_struct());
+        };
+        let columns = columns
+            .iter()
+            .map(|column| column.parse::<ColumnName>())
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(StatsOptions::struct_columns(columns))
     }
 }
 
@@ -328,6 +348,29 @@ mod tests {
             tags_json
         );
         serde_json::from_str(&json).unwrap()
+    }
+
+    #[rstest]
+    #[case::absent(r#"{"type": "read"}"#, StatsOptions::all_struct())]
+    #[case::empty(
+        r#"{"type": "read", "statsColumns": []}"#,
+        StatsOptions::struct_columns(vec![])
+    )]
+    #[case::listed(
+        r#"{"type": "read", "statsColumns": ["event_time", "a.b"]}"#,
+        StatsOptions::struct_columns(vec![
+            ColumnName::new(["event_time"]),
+            ColumnName::new(["a", "b"]),
+        ])
+    )]
+    fn read_spec_stats_options_follow_stats_columns(
+        #[case] json: &str,
+        #[case] expected: StatsOptions,
+    ) {
+        let Spec::Read(read_spec) = serde_json::from_str(json).unwrap() else {
+            panic!("expected a read spec");
+        };
+        assert_eq!(read_spec.stats_options().unwrap(), expected);
     }
 
     #[rstest]
